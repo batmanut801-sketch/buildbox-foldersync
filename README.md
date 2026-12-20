@@ -1,2 +1,50 @@
-# buildbox-foldersync
-Folder Sync: native SwiftUI iPhone app that pushes, pulls, and syncs a local folder with a GitHub repository
+# Folder Sync
+
+A native SwiftUI app for iPhone (iOS 17+) that pushes, pulls, or syncs one local folder with a GitHub repository. It uses only the GitHub REST API over HTTPS. It does not run git commands.
+
+- Bundle ID: `com.webrap.foldersync`
+- Display name: Folder Sync
+- Language: English
+- Dependencies: none (SwiftUI, Foundation, CryptoKit, Security)
+
+## What it does
+
+- **Token sign-in:** Paste a GitHub fine-grained token in Settings. Contents read and write is enough. The token is saved in the iOS Keychain, never in files or logs.
+- **Repository picker:** Loads repositories for the token and shows them in a searchable list. Pick a repository, then pick a branch. The default branch is filled in. You can switch repository later.
+- **Local folder:** Pick a folder from Files. The app keeps access with a security-scoped bookmark and shows the folder name and path.
+- **Direction:** Push only (default), Pull only, or Sync (push, then pull).
+- **Push:** One commit that makes the selected branch match the local folder inside the synced path. Adds new files, updates changed files, and removes files deleted locally. With a subfolder path, only files under that path are touched. `.DS_Store` and `.git` are skipped. Uses the Git Data API: blobs, tree with `base_tree`, commit, then update the branch ref. Empty repositories are seeded with the first file through the Contents API.
+- **Pull:** Downloads files from the branch (or the subfolder path) into the local folder. Overwrites local files with the same name and writes new ones. Extra local files stay.
+- **Sync:** Push first, then pull. The result shows what each step did.
+- **Result and log:** Shows added, updated, removed, new, overwritten, and unchanged counts, or a clear error. Shows a Last sync line with date and time. The Log tab lists recent actions and errors and has a Copy button.
+
+## Build and release
+
+The GitHub Actions workflow at `.github/workflows/build-ipa.yml` runs on push to `main` and on manual dispatch:
+
+1. Runs `xcodebuild` for the `FolderSync` scheme in Release for generic iOS with `CODE_SIGNING_ALLOWED=NO`.
+2. Copies `FolderSync.app` into `Payload/` and zips it as `FolderSync-unsigned.ipa`.
+3. Publishes the IPA in a GitHub release tagged `ipa-<run_number>`.
+
+The IPA is unsigned. Sign it with your own certificate and provisioning profile before installing it.
+
+## Signing and installing
+
+Use your preferred sideloading tool to sign `FolderSync-unsigned.ipa` with a provisioning profile that allows the bundle ID `com.webrap.foldersync`. The app needs no special entitlements. Folder access is granted by the system Files picker.
+
+## GitHub token
+
+Create a fine-grained token at <https://github.com/settings/personal-access-tokens/new>:
+
+- Repository access: Only select repositories (or All repositories).
+- Repository permissions: Contents = Read and write. Metadata = Read-only is added automatically.
+
+A classic token with the `repo` scope also works. For a classic token, the repository picker lists all repositories the account can access.
+
+## Limits
+
+- A push is a single commit. If the branch moves on GitHub during a push, the update is rejected. Pull first, then push again.
+- A pull never deletes local files. Use Push or Sync to remove files from the repository.
+- With no subfolder, the whole branch is the synced path. A push removes repository files that are missing locally.
+- Repositories whose recursive tree GitHub truncates are refused to avoid incomplete or unsafe pushes.
+- No background sync. Each operation runs while the app is open.

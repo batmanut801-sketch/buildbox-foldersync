@@ -1,0 +1,83 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: folder-sync-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build app
+        working-directory: FolderSync
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project FolderSync.xcodeproj \
+            -scheme FolderSync \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            TARGETED_DEVICE_FAMILY="1" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee xcodebuild.log | tail -60
+
+      - name: Show build result
+        if: always()
+        working-directory: FolderSync
+        run: |
+          grep -n -E "error:|BUILD FAILED|BUILD SUCCEEDED" xcodebuild.log | head -60 || echo "no matching lines"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="FolderSync/build/Build/Products/Release-iphoneos/FolderSync.app"
+          if [ ! -d "$APP" ]; then
+            echo "App not found at $APP"
+            exit 1
+          fi
+          rm -rf Payload FolderSync-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry FolderSync-unsigned.ipa Payload/
+          echo "IPA contents:"
+          unzip -l FolderSync-unsigned.ipa | head -20
+          echo "Binary architecture:"
+          file "Payload/FolderSync.app/FolderSync"
+          lipo -archs "Payload/FolderSync.app/FolderSync" || true
+          ls -lh FolderSync-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FolderSync-unsigned-ipa
+          path: FolderSync-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="ipa-${{ github.run_number }}"
+          gh release create "$TAG" FolderSync-unsigned.ipa \
+            --title "Folder Sync $TAG" \
+            --notes "Unsigned Folder Sync IPA (arm64, iOS 17+) from run ${{ github.run_id }}."
