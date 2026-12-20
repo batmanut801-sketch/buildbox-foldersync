@@ -42,6 +42,7 @@ final class AppState: ObservableObject {
     @Published private(set) var folderURL: URL?
     @Published private(set) var folderName: String = ""
     @Published private(set) var folderPath: String = ""
+    @Published private(set) var usesAppFolder = false
     @Published var folderNotice: String?
 
     // Sync state
@@ -59,6 +60,7 @@ final class AppState: ObservableObject {
         static let subfolder = "foldersync.subfolder.v1"
         static let direction = "foldersync.direction.v1"
         static let bookmark = "foldersync.folderBookmark.v1"
+        static let appFolderPath = "foldersync.appFolderPath.v1"
         static let lastSync = "foldersync.lastSync.v1"
         static let logs = "foldersync.logs.v1"
     }
@@ -94,7 +96,8 @@ final class AppState: ObservableObject {
 
         self.lastSyncDate = defaults.object(forKey: Keys.lastSync) as? Date
         loadLogs()
-        restoreFolderBookmark()
+        prepareAppFolders()
+        restoreFolder()
     }
 
     // MARK: - Launch and account
@@ -326,6 +329,85 @@ final class AppState: ObservableObject {
         addLog(level: .error, title: "Folder selection failed", detail: message)
     }
 
+    private func prepareAppFolders() {
+        do {
+            try AppFolder.ensureDefaultFolder()
+        } catch {
+            let message = "Could not create the Sync folder in the app folder: \(error.localizedDescription)"
+            folderNotice = message
+            addLog(level: .error, title: "App folder setup failed", detail: message)
+        }
+    }
+
+    /// Uses a folder inside the app Documents folder. It needs no system picker and no bookmark.
+    @discardableResult
+    func setAppFolder(relativePath rawPath: String) -> Bool {
+        guard let normalized = AppFolder.normalize(rawPath), let url = AppFolder.url(for: normalized) else {
+            folderPickerFailed("The app folder path is not valid.")
+            return false
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        } catch {
+            folderPickerFailed("Could not open the app folder: \(error.localizedDescription)")
+            return false
+        }
+
+        if folderAccessActive, let old = folderURL {
+            old.stopAccessingSecurityScopedResource()
+        }
+        folderAccessActive = false
+        usesAppFolder = true
+        folderURL = url
+        folderName = AppFolder.folderName(for: normalized)
+        folderPath = AppFolder.filesDisplayPath(for: normalized)
+        defaults.removeObject(forKey: Keys.bookmark)
+        defaults.set(normalized, forKey: Keys.appFolderPath)
+        notice = nil
+        folderNotice = nil
+        addLog(
+            level: .info,
+            title: "Folder selected (app folder)",
+            detail: "\(folderName)\n\(folderPath)\nNo bookmark is needed for the app folder."
+        )
+        return true
+    }
+
+    private func restoreFolder() {
+        if defaults.object(forKey: Keys.appFolderPath) != nil {
+            let savedPath = defaults.string(forKey: Keys.appFolderPath) ?? ""
+            restoreAppFolder(relativePath: savedPath)
+            return
+        }
+        restoreFolderBookmark()
+    }
+
+    private func restoreAppFolder(relativePath savedPath: String) {
+        guard let normalized = AppFolder.normalize(savedPath), let url = AppFolder.url(for: normalized) else {
+            defaults.removeObject(forKey: Keys.appFolderPath)
+            folderNotice = "The saved app folder path is not valid. Pick the folder again."
+            addLog(level: .error, title: "Saved app folder unavailable", detail: "The saved path is not valid: \(savedPath)")
+            return
+        }
+
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        } catch {
+            defaults.removeObject(forKey: Keys.appFolderPath)
+            folderNotice = "The saved app folder is not available. Pick it again."
+            addLog(level: .error, title: "Saved app folder unavailable", detail: error.localizedDescription)
+            return
+        }
+
+        folderAccessActive = false
+        usesAppFolder = true
+        folderURL = url
+        folderName = AppFolder.folderName(for: normalized)
+        folderPath = AppFolder.filesDisplayPath(for: normalized)
+        folderNotice = nil
+    }
+
     func setFolder(_ url: URL) {
         if folderAccessActive, let old = folderURL {
             old.stopAccessingSecurityScopedResource()
@@ -334,6 +416,8 @@ final class AppState: ObservableObject {
 
         let started = url.startAccessingSecurityScopedResource()
         folderAccessActive = started
+        usesAppFolder = false
+        defaults.removeObject(forKey: Keys.appFolderPath)
 
         folderURL = url
         folderName = url.lastPathComponent.isEmpty ? "Selected folder" : url.lastPathComponent
@@ -371,6 +455,7 @@ final class AppState: ObservableObject {
             )
             let started = url.startAccessingSecurityScopedResource()
             folderAccessActive = started
+            usesAppFolder = false
             folderURL = url
             folderName = url.lastPathComponent.isEmpty ? "Selected folder" : url.lastPathComponent
             folderPath = url.path
