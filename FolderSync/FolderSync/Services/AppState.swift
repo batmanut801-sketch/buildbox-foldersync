@@ -59,7 +59,6 @@ final class AppState: ObservableObject {
         static let branch = "foldersync.branch.v1"
         static let subfolder = "foldersync.subfolder.v1"
         static let direction = "foldersync.direction.v1"
-        static let bookmark = "foldersync.folderBookmark.v1"
         static let appFolderPath = "foldersync.appFolderPath.v1"
         static let lastSync = "foldersync.lastSync.v1"
         static let logs = "foldersync.logs.v1"
@@ -69,7 +68,6 @@ final class AppState: ObservableObject {
     private let defaults: UserDefaults
     private var sessionID = UUID()
     private var didBootstrap = false
-    private var folderAccessActive = false
     private var accountLoads = 0
     private var repoLoads = 0
     private var branchLoads = 0
@@ -316,14 +314,6 @@ final class AppState: ObservableObject {
 
     // MARK: - Local folder
 
-    func folderPickerCancelled() {
-        addLog(
-            level: .info,
-            title: "Folder selection cancelled",
-            detail: "No folder was chosen. Tap Choose folder to try again."
-        )
-    }
-
     func folderPickerFailed(_ message: String) {
         folderNotice = "Could not choose the folder: \(message)"
         addLog(level: .error, title: "Folder selection failed", detail: message)
@@ -354,15 +344,10 @@ final class AppState: ObservableObject {
             return false
         }
 
-        if folderAccessActive, let old = folderURL {
-            old.stopAccessingSecurityScopedResource()
-        }
-        folderAccessActive = false
         usesAppFolder = true
         folderURL = url
         folderName = AppFolder.folderName(for: normalized)
         folderPath = AppFolder.filesDisplayPath(for: normalized)
-        defaults.removeObject(forKey: Keys.bookmark)
         defaults.set(normalized, forKey: Keys.appFolderPath)
         notice = nil
         folderNotice = nil
@@ -375,12 +360,9 @@ final class AppState: ObservableObject {
     }
 
     private func restoreFolder() {
-        if defaults.object(forKey: Keys.appFolderPath) != nil {
-            let savedPath = defaults.string(forKey: Keys.appFolderPath) ?? ""
-            restoreAppFolder(relativePath: savedPath)
-            return
-        }
-        restoreFolderBookmark()
+        guard defaults.object(forKey: Keys.appFolderPath) != nil else { return }
+        let savedPath = defaults.string(forKey: Keys.appFolderPath) ?? ""
+        restoreAppFolder(relativePath: savedPath)
     }
 
     private func restoreAppFolder(relativePath savedPath: String) {
@@ -400,82 +382,11 @@ final class AppState: ObservableObject {
             return
         }
 
-        folderAccessActive = false
         usesAppFolder = true
         folderURL = url
         folderName = AppFolder.folderName(for: normalized)
         folderPath = AppFolder.filesDisplayPath(for: normalized)
         folderNotice = nil
-    }
-
-    func setFolder(_ url: URL) {
-        if folderAccessActive, let old = folderURL {
-            old.stopAccessingSecurityScopedResource()
-            folderAccessActive = false
-        }
-
-        let started = url.startAccessingSecurityScopedResource()
-        folderAccessActive = started
-        usesAppFolder = false
-        defaults.removeObject(forKey: Keys.appFolderPath)
-
-        folderURL = url
-        folderName = url.lastPathComponent.isEmpty ? "Selected folder" : url.lastPathComponent
-        folderPath = url.path
-        notice = nil
-
-        do {
-            // On iOS, a default bookmark of a security-scoped URL keeps folder access.
-            let bookmark = try url.bookmarkData(
-                options: [],
-                includingResourceValuesForKeys: nil,
-                relativeTo: nil
-            )
-            defaults.set(bookmark, forKey: Keys.bookmark)
-            folderNotice = nil
-        } catch {
-            defaults.removeObject(forKey: Keys.bookmark)
-            folderNotice = "Folder selected, but the app could not save access for later: \(error.localizedDescription)"
-            addLog(level: .error, title: "Folder access could not be saved", detail: folderNotice ?? "Unknown bookmark error.")
-        }
-
-        let accessDetail = started ? "" : "\nSecurity-scoped access did not start; folder access may stop after the app restarts."
-        addLog(level: .info, title: "Folder selected", detail: "\(folderName)\n\(folderPath)\(accessDetail)")
-    }
-
-    private func restoreFolderBookmark() {
-        guard let data = defaults.data(forKey: Keys.bookmark) else { return }
-        var isStale = false
-        do {
-            let url = try URL(
-                resolvingBookmarkData: data,
-                options: [.withoutUI],
-                relativeTo: nil,
-                bookmarkDataIsStale: &isStale
-            )
-            let started = url.startAccessingSecurityScopedResource()
-            folderAccessActive = started
-            usesAppFolder = false
-            folderURL = url
-            folderName = url.lastPathComponent.isEmpty ? "Selected folder" : url.lastPathComponent
-            folderPath = url.path
-
-            if isStale {
-                if let fresh = try? url.bookmarkData(
-                    options: [],
-                    includingResourceValuesForKeys: nil,
-                    relativeTo: nil
-                ) {
-                    defaults.set(fresh, forKey: Keys.bookmark)
-                } else {
-                    folderNotice = "The saved folder link is old. Choose the folder again if access stops working."
-                }
-            }
-        } catch {
-            defaults.removeObject(forKey: Keys.bookmark)
-            folderNotice = "The saved folder is no longer available. Choose the folder again."
-            addLog(level: .error, title: "Saved folder unavailable", detail: error.localizedDescription)
-        }
     }
 
     // MARK: - Sync
