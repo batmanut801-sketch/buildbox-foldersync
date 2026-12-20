@@ -247,6 +247,11 @@ struct SyncProgress: Equatable, Sendable {
     let fraction: Double?
 }
 
+struct SkippedFile: Equatable, Sendable {
+    let path: String
+    let reason: String
+}
+
 struct PushResult: Equatable, Sendable {
     let branch: String
     let folderInRepo: String
@@ -256,6 +261,8 @@ struct PushResult: Equatable, Sendable {
     let unchanged: Int
     let commitSHA: String?
     let repositoryWasEmpty: Bool
+    let fileLog: [String]
+    let skipped: [SkippedFile]
 
     var hasChanges: Bool { added + updated + removed > 0 }
 
@@ -286,7 +293,12 @@ struct PushResult: Equatable, Sendable {
     }
 
     var logLine: String {
-        "\(summary) Added: \(added), updated: \(updated), removed: \(removed), unchanged: \(unchanged). \(footnote)"
+        var lines = ["\(summary) Added: \(added), updated: \(updated), removed: \(removed), unchanged: \(unchanged). \(footnote)"]
+        lines.append(contentsOf: fileLog)
+        for item in skipped {
+            lines.append("skipped \(item.path): \(item.reason)")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -298,6 +310,8 @@ struct PullResult: Equatable, Sendable {
     let unchanged: Int
     let remoteFiles: Int
     let repositoryWasEmpty: Bool
+    let fileLog: [String]
+    let skipped: [SkippedFile]
 
     var pathLabel: String {
         folderInRepo.isEmpty ? "Whole branch" : folderInRepo
@@ -311,6 +325,9 @@ struct PullResult: Equatable, Sendable {
             return "No files found at this path. Nothing to pull."
         }
         if newFiles == 0 && overwritten == 0 {
+            if !skipped.isEmpty {
+                return "No files were written. \(TextFormat.files(skipped.count)) skipped."
+            }
             return "No changes. Local files already match GitHub."
         }
         var parts: [String] = []
@@ -324,7 +341,12 @@ struct PullResult: Equatable, Sendable {
     }
 
     var logLine: String {
-        "\(summary) New: \(newFiles), overwritten: \(overwritten), unchanged: \(unchanged). \(footnote)"
+        var lines = ["\(summary) New: \(newFiles), overwritten: \(overwritten), unchanged: \(unchanged). \(footnote)"]
+        lines.append(contentsOf: fileLog)
+        for item in skipped {
+            lines.append("skipped \(item.path): \(item.reason)")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
