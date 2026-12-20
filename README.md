@@ -11,7 +11,8 @@ A native SwiftUI app for iPhone (iOS 17+) that pushes, pulls, or syncs one local
 
 - **Token sign-in:** Paste a GitHub fine-grained token in Settings. Contents read and write is enough. The token is saved in the iOS Keychain, never in files or logs.
 - **Repository picker:** Loads repositories for the token and shows them in a searchable list. Pick a repository, then pick a branch. The default branch is filled in. You can switch repository later.
-- **Local folder:** Pick a folder from Files with the system folder importer. The app starts security-scoped access, keeps access with a default bookmark, and shows the folder name and path right away. Cancel and picker errors are written to the log.
+- **App folder (default):** The app turns on Files sharing and creates a `Sync` folder in `Documents` on first start. In Files, put files in `On My iPhone > Folder Sync > Sync`. In the app, tap **Use app folder**, open the folder (nested folders work), and tap **Use this folder**. This needs no system picker and no bookmark. The chosen relative path is saved, so it stays after restart.
+- **Other folders:** The **Choose folder** button still opens the system Files folder picker. The app starts security-scoped access, keeps access with a default bookmark, and shows the folder name and path right away. Cancel and picker errors are written to the log.
 - **Direction:** Push only (default), Pull only, or Sync (push, then pull).
 - **Push:** One commit that makes the selected branch match the local folder inside the synced path. Adds new files, updates changed files, and removes files deleted locally. With a subfolder path, only files under that path are touched. `.DS_Store` and `.git` are skipped. Uses the Git Data API: blobs, tree with `base_tree`, commit, then update the branch ref. Empty repositories are seeded with the first file through the Contents API.
 - **Pull:** Downloads files from the branch (or the subfolder path) into the local folder. Overwrites local files with the same name and writes new ones. Extra local files stay.
@@ -30,7 +31,7 @@ The IPA is unsigned. Sign it with your own certificate and provisioning profile 
 
 ## Signing and installing
 
-Use your preferred sideloading tool to sign `FolderSync-unsigned.ipa` with a provisioning profile that allows the bundle ID `com.webrap.foldersync`. The app needs no special entitlements. Folder access is granted by the system Files picker.
+Use your preferred sideloading tool to sign `FolderSync-unsigned.ipa` with a provisioning profile that allows the bundle ID `com.webrap.foldersync`. The app needs no special entitlements. Folder access uses the app Documents folder (visible in Files) or the system Files picker.
 
 ## GitHub token
 
@@ -48,3 +49,4 @@ A classic token with the `repo` scope also works. For a classic token, the repos
 - With no subfolder, the whole branch is the synced path. A push removes repository files that are missing locally.
 - Repositories whose recursive tree GitHub truncates are refused to avoid incomplete or unsafe pushes.
 - No background sync. Each operation runs while the app is open.
+- The system folder picker may not return a folder on some iOS versions. Use the app folder option when that happens.
