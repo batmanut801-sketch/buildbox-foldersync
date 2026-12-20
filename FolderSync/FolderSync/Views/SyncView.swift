@@ -9,6 +9,7 @@ struct SyncView: View {
     @State private var showBranchPicker = false
     @State private var showFolderPicker = false
     @State private var showAppFolderPicker = false
+    @State private var showBrowserPicker = false
 
     var body: some View {
         NavigationStack {
@@ -36,6 +37,18 @@ struct SyncView: View {
             .sheet(isPresented: $showAppFolderPicker) {
                 AppFolderPickerView(onFinish: { showAppFolderPicker = false })
                     .environmentObject(app)
+            }
+            .fullScreenCover(isPresented: $showBrowserPicker) {
+                BrowserPickerSheet(
+                    onCancel: {
+                        showBrowserPicker = false
+                        app.browserImportCancelled()
+                    },
+                    onImported: {
+                        showBrowserPicker = false
+                    }
+                )
+                .environmentObject(app)
             }
             .fileImporter(
                 isPresented: $showFolderPicker,
@@ -376,7 +389,17 @@ struct SyncView: View {
                 .buttonStyle(.bordered)
                 .disabled(app.isSyncing)
 
-                Text("Choose folder uses the system Files picker. If its Open button does not respond, use the app folder.")
+                Button {
+                    showBrowserPicker = true
+                } label: {
+                    Label("Pick with browser", systemImage: "globe")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(app.isSyncing)
+
+                Text("Choose folder uses the system Files picker. If its Open button does not respond, use the app folder or Pick with browser.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
