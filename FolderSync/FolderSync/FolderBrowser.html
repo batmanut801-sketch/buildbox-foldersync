@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pick with browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.4;
+    background: #f2f2f7;
+    color: #1c1c1e;
+    display: flex;
+    justify-content: center;
+    padding: 28px 20px 40px;
+  }
+  .card {
+    width: 100%;
+    max-width: 440px;
+    align-self: flex-start;
+    background: #ffffff;
+    border-radius: 20px;
+    padding: 22px 20px 20px;
+    box-shadow: 0 2px 14px rgba(0, 0, 0, 0.08);
+  }
+  h1 { font-size: 22px; line-height: 1.25; margin: 0 0 8px; letter-spacing: -0.01em; }
+  .lead { font-size: 16px; margin: 0 0 18px; color: #3a3a3c; }
+  .pick-button {
+    position: relative;
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    background: #0a66d8;
+    color: #ffffff;
+    border-radius: 12px;
+    padding: 15px 16px;
+    text-align: center;
+    font-size: 17px;
+    font-weight: 600;
+    margin-bottom: 18px;
+  }
+  .pick-button input {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    font-size: 100px;
+    cursor: pointer;
+  }
+  .status { font-size: 16px; font-weight: 600; margin: 0 0 4px; color: #1c1c1e; }
+  .status.error { color: #d70015; }
+  .detail { font-size: 13px; color: #6c6c70; margin: 0; min-height: 18px; word-break: break-word; }
+  .note { font-size: 13px; color: #6c6c70; margin: 18px 0 0; line-height: 1.45; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #000000; color: #f2f2f7; }
+    .card { background: #1c1c1e; box-shadow: none; }
+    .lead { color: #d1d1d6; }
+    .status { color: #f2f2f7; }
+    .status.error { color: #ff6961; }
+    .detail, .note { color: #98989d; }
+    .pick-button { background: #0a84ff; }
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Choose a folder</h1>
+    <p class="lead">Choose the folder you want to sync. The files are copied into Folder Sync.</p>
+    <label class="pick-button">
+      Choose folder
+      <input id="picker" type="file" webkitdirectory multiple>
+    </label>
+    <p id="status" class="status">No folder chosen yet.</p>
+    <p id="detail" class="detail"></p>
+    <p class="note">Limit: 500 files and 100 MB in total. Files are copied to Files &gt; On My iPhone &gt; Folder Sync &gt; Imported. If a folder with the same name was imported before, its old copy is replaced.</p>
+  </div>
+<script>
+(function () {
+  "use strict";
+
+  var MAX_FILES = 500;
+  var MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+  var CHUNK_BYTES = 256 * 1024;
+
+  var picker = document.getElementById("picker");
+  var statusEl = document.getElementById("status");
+  var detailEl = document.getElementById("detail");
+  var aborted = false;
+  var busy = false;
+
+  function post(message) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.folderSync) {
+        window.webkit.messageHandlers.folderSync.postMessage(message);
+      }
+    } catch (error) {
+      // Native handler is not ready.
+    }
+  }
+
+  function formatSize(bytes) {
+    if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return bytes + " B";
+  }
+
+  function setStatus(text, detail, isError) {
+    statusEl.textContent = text;
+    if (isError) {
+      statusEl.classList.add("error");
+    } else {
+      statusEl.classList.remove("error");
+    }
+    if (detail !== undefined) detailEl.textContent = detail || "";
+  }
+
+  function fail(message) {
+    setStatus(message, "", true);
+    post({ type: "error", message: message });
+  }
+
+  window.folderSyncAbort = function (message) {
+    aborted = true;
+    busy = false;
+    setStatus("Import stopped: " + (message || "Could not copy the folder."), "", true);
+  };
+
+  function pathParts(file) {
+    var raw = file.webkitRelativePath || file.name || "";
+    return raw.split("/").filter(function (part) { return part.length > 0; });
+  }
+
+  function readFileBytes(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(new Uint8Array(reader.result)); };
+      reader.onerror = function () { reject(reader.error || new Error("Could not read " + file.name)); };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function bytesToBase64(bytes) {
+    var binary = "";
+    var step = 0x8000;
+    for (var i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + step, bytes.length)));
+    }
+    return btoa(binary);
+  }
+
+  async function handleFiles(fileList) {
+    aborted = false;
+    var files = Array.from(fileList);
+    if (files.length === 0) {
+      fail("This folder has no files to copy. Pick a folder that contains files.");
+      return;
+    }
+    if (files.length > MAX_FILES) {
+      fail("This folder has " + files.length + " files. The limit is " + MAX_FILES + " files. Nothing was copied.");
+      return;
+    }
+
+    var totalBytes = 0;
+    var tooBig = null;
+    for (var i = 0; i < files.length; i++) {
+      totalBytes += files[i].size;
+      if (files[i].size > MAX_TOTAL_BYTES && tooBig === null) {
+        tooBig = files[i];
+      }
+    }
+    if (tooBig !== null) {
+      fail("The file \"" + tooBig.name + "\" is too big (" + formatSize(tooBig.size) + "). The limit is 100 MB for one file. Nothing was copied.");
+      return;
+    }
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      fail("This folder is too big (" + formatSize(totalBytes) + " in total). The limit is " + formatSize(MAX_TOTAL_BYTES) + ". Nothing was copied.");
+      return;
+    }
+
+    var firstParts = pathParts(files[0]);
+    if (firstParts.length < 2) {
+      fail("Could not read the folder name. Pick a folder, not a single file.");
+      return;
+    }
+    var root = firstParts[0];
+    var items = [];
+    for (var j = 0; j < files.length; j++) {
+      var parts = pathParts(files[j]);
+      if (parts.length < 2 || parts[0] !== root) {
+        fail("Could not read the path for \"" + files[j].name + "\". Nothing was copied.");
+        return;
+      }
+      items.push({ file: files[j], relativePath: parts.slice(1).join("/") });
+    }
+
+    busy = true;
+    setStatus("Checking folder...", root + " | " + formatSize(totalBytes) + " | " + files.length + " files", false);
+    post({ type: "start", root: root, fileCount: items.length, totalBytes: totalBytes });
+
+    try {
+      for (var index = 0; index < items.length; index++) {
+        if (aborted) return;
+        var item = items[index];
+        setStatus("Copying " + (index + 1) + " of " + items.length, item.relativePath);
+        var bytes = await readFileBytes(item.file);
+        if (aborted) return;
+        var chunkCount = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
+        for (var chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+          if (aborted) return;
+          var start = chunkIndex * CHUNK_BYTES;
+          var slice = bytes.subarray(start, Math.min(start + CHUNK_BYTES, bytes.length));
+          post({
+            type: "chunk",
+            root: root,
+            name: item.file.name,
+            relativePath: item.relativePath,
+            chunkIndex: chunkIndex,
+            chunkCount: chunkCount,
+            base64: bytesToBase64(slice),
+            last: chunkIndex === chunkCount - 1
+          });
+        }
+      }
+      if (aborted) return;
+      setStatus("Done. " + items.length + " " + (items.length === 1 ? "file" : "files") + " copied.", root + " | " + formatSize(totalBytes), false);
+      setTimeout(function () {
+        if (aborted) return;
+        post({ type: "done", root: root, fileCount: items.length, totalBytes: totalBytes });
+      }, 700);
+    } catch (error) {
+      if (aborted) return;
+      busy = false;
+      fail(error && error.message ? error.message : "Could not read a file.");
+    }
+  }
+
+  picker.addEventListener("change", function () {
+    if (busy) return;
+    var selected = picker.files ? Array.from(picker.files) : [];
+    picker.value = "";
+    handleFiles(selected);
+  });
+})();
+</script>
+</body>
+</html>
