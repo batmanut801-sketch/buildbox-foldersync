@@ -2,16 +2,6 @@ import Foundation
 import SwiftUI
 import WebKit
 
-/// Helpers for the SwiftUI folder importer.
-enum FolderImport {
-    /// True when the user closed the folder picker without choosing a folder.
-    static func isCancellation(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
-        let nsError = error as NSError
-        return nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.Code.userCancelled.rawValue
-    }
-}
-
 /// The app's Documents folder. It is visible in Files and needs no bookmark.
 enum AppFolder {
     static let defaultFolderName = "Sync"
