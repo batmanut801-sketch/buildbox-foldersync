@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SyncView: View {
     @EnvironmentObject private var app: AppState
@@ -31,15 +32,30 @@ struct SyncView: View {
                 BranchPickerView()
                     .environmentObject(app)
             }
-            .sheet(isPresented: $showFolderPicker) {
-                FolderPicker(
-                    onPick: { url in
-                        showFolderPicker = false
-                        app.setFolder(url)
-                    },
-                    onCancel: { showFolderPicker = false }
-                )
-                .ignoresSafeArea()
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                handleFolderImport(result)
+            }
+        }
+    }
+
+    private func handleFolderImport(_ result: Result<[URL], Error>) {
+        showFolderPicker = false
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else {
+                app.folderPickerFailed("The folder picker returned no folder. Tap Choose folder and try again.")
+                return
+            }
+            app.setFolder(url)
+        case .failure(let error):
+            if FolderImport.isCancellation(error) {
+                app.folderPickerCancelled()
+            } else {
+                app.folderPickerFailed(error.localizedDescription)
             }
         }
     }
