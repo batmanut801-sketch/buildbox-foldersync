@@ -23,10 +23,16 @@ struct GitHubSyncEngine: Sendable {
         let sha: String
     }
 
+    private struct LocalScan: Sendable {
+        let files: [LocalFile]
+        let skipped: [SkippedFile]
+    }
+
     private struct BranchSnapshot: Sendable {
         let commitSHA: String
         let treeSHA: String
         let remoteFiles: [String: RemoteFile]
+        let skipped: [SkippedFile]
     }
 
     private enum ReferenceState {
@@ -55,7 +61,8 @@ struct GitHubSyncEngine: Sendable {
         }
 
         await progress(SyncProgress(title: "Reading folder", detail: "Scanning local files…", fraction: 0))
-        let localFiles = try scanLocalFiles(folderURL: folderURL, subfolder: subfolder)
+        let scan = try scanLocalFiles(folderURL: folderURL, subfolder: subfolder)
+        let localFiles = scan.files
         var localByRelative: [String: LocalFile] = [:]
         for file in localFiles {
             localByRelative[file.relativePath] = file
@@ -70,7 +77,9 @@ struct GitHubSyncEngine: Sendable {
         var firstCommitSHA: String?
         var seededAdded = 0
         var seededUnchangedToRemove = 0
+        var seededRelativePath: String?
         var repositoryWasEmpty = false
+        var snapshotSkipped: [SkippedFile] = []
 
         switch referenceState {
         case .existing(let commitSHA):
@@ -78,6 +87,7 @@ struct GitHubSyncEngine: Sendable {
             parentSHA = snapshot.commitSHA
             baseTreeSHA = snapshot.treeSHA
             remoteByRelative = snapshot.remoteFiles
+            snapshotSkipped = snapshot.skipped
 
         case .emptyRepository:
             repositoryWasEmpty = true
@@ -90,7 +100,9 @@ struct GitHubSyncEngine: Sendable {
                     removed: 0,
                     unchanged: 0,
                     commitSHA: nil,
-                    repositoryWasEmpty: true
+                    repositoryWasEmpty: true,
+                    fileLog: [],
+                    skipped: mergeSkipped(scan.skipped, [])
                 )
             }
             await progress(SyncProgress(title: "Creating first commit", detail: firstFile.repoPath, fraction: 0.1))
@@ -112,18 +124,20 @@ struct GitHubSyncEngine: Sendable {
             parentSHA = snapshot.commitSHA
             baseTreeSHA = snapshot.treeSHA
             remoteByRelative = snapshot.remoteFiles
+            snapshotSkipped = snapshot.skipped
             firstCommitSHA = firstCommit.sha
             seededAdded = 1
             seededUnchangedToRemove = 1
+            seededRelativePath = firstFile.relativePath
         }
 
         var toAdd: [LocalFile] = []
         var toUpdate: [(file: LocalFile, remote: RemoteFile)] = []
-        var unchanged = 0
+        var unchangedFiles: [LocalFile] = []
         for file in localFiles {
             if let remote = remoteByRelative[file.relativePath] {
                 if remote.sha == file.sha {
-                    unchanged += 1
+                    unchangedFiles.append(file)
                 } else {
                     toUpdate.append((file: file, remote: remote))
                 }
@@ -138,9 +152,10 @@ struct GitHubSyncEngine: Sendable {
         }
         toRemove.sort { $0.repoPath < $1.repoPath }
 
-        let finalUnchanged = max(0, unchanged - seededUnchangedToRemove)
+        let finalUnchanged = max(0, unchangedFiles.count - seededUnchangedToRemove)
+        let skippedFiles = mergeSkipped(snapshotSkipped, scan.skipped)
 
-        if toAdd.isEmpty && toUpdate.isEmpty && toRemove.isEmpty {
+        if localFiles.isEmpty && toRemove.isEmpty {
             return PushResult(
                 branch: branch,
                 folderInRepo: subfolder,
@@ -149,11 +164,14 @@ struct GitHubSyncEngine: Sendable {
                 removed: 0,
                 unchanged: finalUnchanged,
                 commitSHA: firstCommitSHA,
-                repositoryWasEmpty: repositoryWasEmpty
+                repositoryWasEmpty: repositoryWasEmpty,
+                fileLog: [],
+                skipped: skippedFiles
             )
         }
 
-        let filesToUpload = toAdd + toUpdate.map { $0.file }
+        // Upload every local file on every push. Do not skip a blob because its SHA matches the remote.
+        let filesToUpload = localFiles
         var blobSHAs: [String: String] = [:]
         let uploadTotal = filesToUpload.count
         var uploadIndex = 0
@@ -169,6 +187,7 @@ struct GitHubSyncEngine: Sendable {
             uploadIndex += 1
         }
 
+        // Set a tree entry for every local file, including files whose SHA matched.
         var mutations: [TreeMutation] = []
         for file in toAdd {
             guard let sha = blobSHAs[file.relativePath] else {
@@ -180,10 +199,28 @@ struct GitHubSyncEngine: Sendable {
             guard let sha = blobSHAs[item.file.relativePath] else {
                 throw SyncError.message("Could not upload \(item.file.relativePath). Try again.")
             }
-            mutations.append(TreeMutation(path: item.remote.repoPath, mode: item.remote.mode, type: "blob", sha: sha))
+            mutations.append(TreeMutation(path: item.remote.repoPath, mode: "100644", type: "blob", sha: sha))
+        }
+        for file in unchangedFiles {
+            guard let sha = blobSHAs[file.relativePath] else {
+                throw SyncError.message("Could not upload \(file.relativePath). Try again.")
+            }
+            mutations.append(TreeMutation(path: file.repoPath, mode: "100644", type: "blob", sha: sha))
         }
         for remote in toRemove {
             mutations.append(TreeMutation(path: remote.repoPath, mode: remote.mode, type: "blob", sha: nil))
+        }
+
+        var fileLog: [String] = []
+        fileLog.append(contentsOf: toAdd.map { "added \($0.repoPath)" })
+        fileLog.append(contentsOf: toUpdate.map { "updated \($0.remote.repoPath)" })
+        fileLog.append(contentsOf: toRemove.map { "removed \($0.repoPath)" })
+        for file in unchangedFiles {
+            if file.relativePath == seededRelativePath {
+                fileLog.append("added \(file.repoPath)")
+            } else {
+                fileLog.append("unchanged \(file.repoPath)")
+            }
         }
 
         await progress(SyncProgress(
@@ -218,7 +255,9 @@ struct GitHubSyncEngine: Sendable {
             removed: toRemove.count,
             unchanged: finalUnchanged,
             commitSHA: newCommit.sha,
-            repositoryWasEmpty: repositoryWasEmpty
+            repositoryWasEmpty: repositoryWasEmpty,
+            fileLog: fileLog,
+            skipped: skippedFiles
         )
     }
 
@@ -254,7 +293,9 @@ struct GitHubSyncEngine: Sendable {
                 overwritten: 0,
                 unchanged: 0,
                 remoteFiles: 0,
-                repositoryWasEmpty: true
+                repositoryWasEmpty: true,
+                fileLog: [],
+                skipped: []
             )
         case .existing(let sha):
             commitSHA = sha
@@ -270,7 +311,9 @@ struct GitHubSyncEngine: Sendable {
                 overwritten: 0,
                 unchanged: 0,
                 remoteFiles: 0,
-                repositoryWasEmpty: false
+                repositoryWasEmpty: false,
+                fileLog: [],
+                skipped: snapshot.skipped
             )
         }
 
@@ -278,8 +321,10 @@ struct GitHubSyncEngine: Sendable {
 
         var newFiles = 0
         var overwritten = 0
-        var unchanged = 0
+        var fileLog: [String] = []
+        var skippedFiles: [SkippedFile] = snapshot.skipped
         let total = files.count
+        let fileManager = FileManager.default
 
         for (index, remote) in files.enumerated() {
             let fraction = 0.06 + (Double(index) / Double(total)) * 0.88
@@ -291,20 +336,66 @@ struct GitHubSyncEngine: Sendable {
             try Task.checkCancellation()
             let data = try await client.downloadBlob(owner: owner, repo: repoName, sha: remote.sha)
             let destination = try localURL(folderURL: folderURL, relativePath: remote.relativePath)
+            let parent = destination.deletingLastPathComponent()
+            let filename = destination.lastPathComponent
+
             do {
-                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if let existing = try? Data(contentsOf: destination) {
-                    if existing == data {
-                        unchanged += 1
-                        continue
-                    }
-                    overwritten += 1
-                } else {
-                    newFiles += 1
+                try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+            } catch {
+                let reason = "Could not create the folder: \(error.localizedDescription)"
+                skippedFiles.append(SkippedFile(path: remote.relativePath, reason: reason))
+                continue
+            }
+
+            var notes: [String] = []
+            var hadCaseVariant = false
+            if let variant = caseVariantName(in: parent, matching: filename) {
+                hadCaseVariant = true
+                let variantURL = parent.appendingPathComponent(variant, isDirectory: false)
+                do {
+                    try fileManager.removeItem(at: variantURL)
+                    notes.append("removed old local file \"\(variant)\" because its name differs only by upper or lower case")
+                } catch {
+                    notes.append("could not remove old local file \"\(variant)\": \(error.localizedDescription)")
                 }
+            }
+
+            let existed = fileManager.fileExists(atPath: destination.path) || hadCaseVariant
+
+            // Always write the remote file, even if the local file has the same content.
+            var firstWriteError: Error?
+            do {
                 try data.write(to: destination, options: .atomic)
             } catch {
-                throw SyncError.message("Could not write \"\(remote.relativePath)\" in the local folder: \(error.localizedDescription)")
+                firstWriteError = error
+            }
+            if let firstError = firstWriteError {
+                if fileManager.fileExists(atPath: destination.path) {
+                    do {
+                        try fileManager.removeItem(at: destination)
+                        notes.append("removed the old file first because the atomic replace failed: \(firstError.localizedDescription)")
+                    } catch {
+                        let reason = "Could not remove the old local file: \(error.localizedDescription). The replace failed: \(firstError.localizedDescription)"
+                        skippedFiles.append(SkippedFile(path: remote.relativePath, reason: reason))
+                        continue
+                    }
+                }
+                do {
+                    try data.write(to: destination, options: .atomic)
+                } catch {
+                    let reason = "Could not write the file: \(error.localizedDescription)"
+                    skippedFiles.append(SkippedFile(path: remote.relativePath, reason: reason))
+                    continue
+                }
+            }
+
+            let noteText = notes.isEmpty ? "" : " (\(notes.joined(separator: "; ")))"
+            if existed {
+                overwritten += 1
+                fileLog.append("overwritten \(remote.relativePath)\(noteText)")
+            } else {
+                newFiles += 1
+                fileLog.append("new \(remote.relativePath)\(noteText)")
             }
         }
 
@@ -314,9 +405,11 @@ struct GitHubSyncEngine: Sendable {
             folderInRepo: subfolder,
             newFiles: newFiles,
             overwritten: overwritten,
-            unchanged: unchanged,
+            unchanged: 0,
             remoteFiles: total,
-            repositoryWasEmpty: false
+            repositoryWasEmpty: false,
+            fileLog: fileLog,
+            skipped: skippedFiles
         )
     }
 
@@ -354,6 +447,7 @@ struct GitHubSyncEngine: Sendable {
         }
 
         var files: [String: RemoteFile] = [:]
+        var skipped: [SkippedFile] = []
         for entry in tree.tree where entry.type == "blob" {
             guard let relative = relativeRemotePath(repoPath: entry.path, subfolder: subfolder) else {
                 continue
@@ -362,6 +456,7 @@ struct GitHubSyncEngine: Sendable {
                 throw SyncError.message("GitHub returned an unsafe file path: \(entry.path)")
             }
             if RepoPath.hasIgnoredComponent(safeRelative) {
+                skipped.append(SkippedFile(path: safeRelative, reason: ".git and .DS_Store are not synced."))
                 continue
             }
             files[safeRelative] = RemoteFile(
@@ -372,15 +467,16 @@ struct GitHubSyncEngine: Sendable {
             )
         }
 
-        return BranchSnapshot(commitSHA: commit.sha, treeSHA: tree.sha, remoteFiles: files)
+        return BranchSnapshot(commitSHA: commit.sha, treeSHA: tree.sha, remoteFiles: files, skipped: skipped)
     }
 
     // MARK: - Local folder access
 
-    private func scanLocalFiles(folderURL: URL, subfolder: String) throws -> [LocalFile] {
+    private func scanLocalFiles(folderURL: URL, subfolder: String) throws -> LocalScan {
         try ensureFolderExists(folderURL)
 
-        var results: [LocalFile] = []
+        var files: [LocalFile] = []
+        var skipped: [SkippedFile] = []
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         let keySet = Set(keys)
 
@@ -394,8 +490,11 @@ struct GitHubSyncEngine: Sendable {
 
             for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let name = child.lastPathComponent
-                if RepoPath.ignoredNames.contains(name) { continue }
                 let relative = prefix.isEmpty ? name : prefix + "/" + name
+                if RepoPath.ignoredNames.contains(name) {
+                    skipped.append(SkippedFile(path: relative, reason: ".git and .DS_Store are not synced."))
+                    continue
+                }
 
                 let values: URLResourceValues
                 do {
@@ -403,12 +502,18 @@ struct GitHubSyncEngine: Sendable {
                 } catch {
                     throw SyncError.message("Could not read \"\(relative)\": \(error.localizedDescription)")
                 }
-                if values.isSymbolicLink == true { continue }
+                if values.isSymbolicLink == true {
+                    skipped.append(SkippedFile(path: relative, reason: "Symbolic links are not uploaded."))
+                    continue
+                }
                 if values.isDirectory == true {
                     try walk(child, prefix: relative)
                     continue
                 }
-                guard values.isRegularFile == true else { continue }
+                guard values.isRegularFile == true else {
+                    skipped.append(SkippedFile(path: relative, reason: "Only regular files are uploaded."))
+                    continue
+                }
 
                 let data: Data
                 do {
@@ -417,7 +522,7 @@ struct GitHubSyncEngine: Sendable {
                     throw SyncError.message("Could not read \"\(relative)\": \(error.localizedDescription)")
                 }
                 let repoPath = RepoPath.join(subfolder, relative)
-                results.append(LocalFile(
+                files.append(LocalFile(
                     relativePath: relative,
                     repoPath: repoPath,
                     data: data,
@@ -427,8 +532,9 @@ struct GitHubSyncEngine: Sendable {
         }
 
         try walk(folderURL, prefix: "")
-        results.sort { $0.relativePath < $1.relativePath }
-        return results
+        files.sort { $0.relativePath < $1.relativePath }
+        skipped.sort { $0.path < $1.path }
+        return LocalScan(files: files, skipped: skipped)
     }
 
     private func ensureFolderExists(_ folderURL: URL) throws {
@@ -449,6 +555,27 @@ struct GitHubSyncEngine: Sendable {
             url.appendPathComponent(part, isDirectory: false)
         }
         return url
+    }
+
+    /// Returns the name of an existing entry in the folder whose name differs only by upper or lower case.
+    private func caseVariantName(in directory: URL, matching name: String) -> String? {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
+            return nil
+        }
+        let lower = name.lowercased()
+        return names.first { $0 != name && $0.lowercased() == lower }
+    }
+
+    private func mergeSkipped(_ first: [SkippedFile], _ second: [SkippedFile]) -> [SkippedFile] {
+        var seen = Set<String>()
+        var merged: [SkippedFile] = []
+        for item in first + second {
+            let key = item.path + "\u{0}" + item.reason
+            if seen.insert(key).inserted {
+                merged.append(item)
+            }
+        }
+        return merged.sorted { $0.path < $1.path }
     }
 
     // MARK: - Path helpers
@@ -508,7 +635,7 @@ struct GitHubSyncEngine: Sendable {
         return SyncError.message("GitHub rejected the branch update for \"\(branch)\": \(detail)")
     }
 
-    /// Git blob SHA-1, so local files can be compared with GitHub tree entries without downloading them.
+    /// Git blob SHA-1, used only to label a file as updated or unchanged in the report.
     private static func gitBlobSHA(for data: Data) -> String {
         var hasher = Insecure.SHA1()
         hasher.update(data: Data("blob \(data.count)\u{0}".utf8))
