@@ -2,8 +2,6 @@ name: Build unsigned IPA
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: write
@@ -32,6 +30,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="1.0.${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             TARGETED_DEVICE_FAMILY="1" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -58,6 +58,9 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry FolderSync-unsigned.ipa Payload/
+          echo "App version:"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist"
           echo "IPA contents:"
           unzip -l FolderSync-unsigned.ipa | head -20
           echo "Binary architecture:"
@@ -80,4 +83,4 @@ jobs:
           TAG="ipa-${{ github.run_number }}"
           gh release create "$TAG" FolderSync-unsigned.ipa \
             --title "Folder Sync $TAG" \
-            --notes "Unsigned Folder Sync IPA (arm64, iOS 17+) from run ${{ github.run_id }}."
+            --notes "Unsigned Folder Sync IPA (arm64, iOS 17+), version 1.0.${{ github.run_number }} (build ${{ github.run_number }}), from run ${{ github.run_id }}."
