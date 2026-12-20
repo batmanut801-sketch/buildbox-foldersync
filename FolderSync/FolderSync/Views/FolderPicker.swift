@@ -117,6 +117,10 @@ extension AppState {
         addLog(level: .error, title: "Browser import failed", detail: message)
     }
 
+    func browserImportNotice(_ message: String) {
+        addLog(level: .info, title: message, detail: "")
+    }
+
     func browserImportCancelled() {
         addLog(
             level: .info,
@@ -251,7 +255,7 @@ private struct AppFolderListView: View {
             var entries: [AppFolderEntry] = []
             for url in urls {
                 let name = url.lastPathComponent
-                if name.hasPrefix(".") { continue }
+                if RepoPath.ignoredNames.contains(name) { continue }
                 let values = try url.resourceValues(forKeys: [.isDirectoryKey])
                 guard values.isDirectory == true else { continue }
                 let childPath = relativePath.isEmpty ? name : relativePath + "/" + name
@@ -366,6 +370,8 @@ struct BrowserWebView: UIViewRepresentable {
                 handleStart(body)
             case "chunk":
                 handleChunk(body)
+            case "notice":
+                handleNotice(body)
             case "done":
                 handleDone(body)
             case "error":
@@ -490,6 +496,11 @@ struct BrowserWebView: UIViewRepresentable {
             }
         }
 
+        private func handleNotice(_ body: [String: Any]) {
+            guard let message = body["message"] as? String, !message.isEmpty else { return }
+            app.browserImportNotice(message)
+        }
+
         private func handlePageError(_ body: [String: Any]) {
             let message = body["message"] as? String ?? "The browser could not copy the folder."
             failed = true
@@ -532,6 +543,7 @@ struct BrowserWebView: UIViewRepresentable {
 
         private func isValidRootName(_ name: String) -> Bool {
             guard !name.isEmpty, name != ".", name != ".." else { return false }
+            if RepoPath.ignoredNames.contains(name) { return false }
             return !name.contains("/")
         }
 
@@ -542,7 +554,9 @@ struct BrowserWebView: UIViewRepresentable {
             for part in parts {
                 if part.isEmpty || part == "." || part == ".." { return nil }
             }
-            return parts.joined(separator: "/")
+            let cleaned = parts.joined(separator: "/")
+            if RepoPath.hasIgnoredComponent(cleaned) { return nil }
+            return cleaned
         }
 
         private func destinationURL(root: URL, relativePath: String) -> URL {
