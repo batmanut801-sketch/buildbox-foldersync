@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SyncView: View {
     @EnvironmentObject private var app: AppState
@@ -7,7 +6,6 @@ struct SyncView: View {
 
     @State private var showRepoPicker = false
     @State private var showBranchPicker = false
-    @State private var showFolderPicker = false
     @State private var showAppFolderPicker = false
     @State private var showBrowserPicker = false
 
@@ -49,31 +47,6 @@ struct SyncView: View {
                     }
                 )
                 .environmentObject(app)
-            }
-            .fileImporter(
-                isPresented: $showFolderPicker,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
-            ) { result in
-                handleFolderImport(result)
-            }
-        }
-    }
-
-    private func handleFolderImport(_ result: Result<[URL], Error>) {
-        showFolderPicker = false
-        switch result {
-        case .success(let urls):
-            guard let url = urls.first else {
-                app.folderPickerFailed("The folder picker returned no folder. Tap Choose folder and try again.")
-                return
-            }
-            app.setFolder(url)
-        case .failure(let error):
-            if FolderImport.isCancellation(error) {
-                app.folderPickerCancelled()
-            } else {
-                app.folderPickerFailed(error.localizedDescription)
             }
         }
     }
@@ -362,7 +335,7 @@ struct SyncView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                Text(app.usesAppFolder ? "This folder is inside the Folder Sync app folder in Files. The app can always read and write it. No bookmark is needed." : "Access is kept with a security-scoped bookmark, so this folder stays linked after the app restarts.")
+                Text("This folder is inside the Folder Sync app folder in Files. The app can always read and write it. No bookmark is needed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -380,16 +353,6 @@ struct SyncView: View {
                 .disabled(app.isSyncing)
 
                 Button {
-                    showFolderPicker = true
-                } label: {
-                    Label("Choose folder", systemImage: "folder.badge.plus")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(app.isSyncing)
-
-                Button {
                     showBrowserPicker = true
                 } label: {
                     Label("Pick with browser", systemImage: "globe")
@@ -398,12 +361,6 @@ struct SyncView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(app.isSyncing)
-
-                Text("Choose folder uses the system Files picker. If its Open button does not respond, use the app folder or Pick with browser.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 2)
 
