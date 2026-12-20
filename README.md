@@ -11,7 +11,7 @@ A native SwiftUI app for iPhone (iOS 17+) that pushes, pulls, or syncs one local
 
 - **Token sign-in:** Paste a GitHub fine-grained token in Settings. Contents read and write is enough. The token is saved in the iOS Keychain, never in files or logs.
 - **Repository picker:** Loads repositories for the token and shows them in a searchable list. Pick a repository, then pick a branch. The default branch is filled in. You can switch repository later.
-- **Local folder:** Pick a folder from Files. The app keeps access with a security-scoped bookmark and shows the folder name and path.
+- **Local folder:** Pick a folder from Files with the system folder importer. The app starts security-scoped access, keeps access with a default bookmark, and shows the folder name and path right away. Cancel and picker errors are written to the log.
 - **Direction:** Push only (default), Pull only, or Sync (push, then pull).
 - **Push:** One commit that makes the selected branch match the local folder inside the synced path. Adds new files, updates changed files, and removes files deleted locally. With a subfolder path, only files under that path are touched. `.DS_Store` and `.git` are skipped. Uses the Git Data API: blobs, tree with `base_tree`, commit, then update the branch ref. Empty repositories are seeded with the first file through the Contents API.
 - **Pull:** Downloads files from the branch (or the subfolder path) into the local folder. Overwrites local files with the same name and writes new ones. Extra local files stay.
@@ -22,7 +22,7 @@ A native SwiftUI app for iPhone (iOS 17+) that pushes, pulls, or syncs one local
 
 The GitHub Actions workflow at `.github/workflows/build-ipa.yml` runs on push to `main` and on manual dispatch:
 
-1. Runs `xcodebuild` for the `FolderSync` scheme in Release for generic iOS with `CODE_SIGNING_ALLOWED=NO`.
+1. Runs `xcodebuild` for the `FolderSync` scheme in Release for generic iOS with `CODE_SIGNING_ALLOWED=NO`. The app version is `1.0.<run_number>` and the build number is `<run_number>`.
 2. Copies `FolderSync.app` into `Payload/` and zips it as `FolderSync-unsigned.ipa`.
 3. Publishes the IPA in a GitHub release tagged `ipa-<run_number>`.
 
