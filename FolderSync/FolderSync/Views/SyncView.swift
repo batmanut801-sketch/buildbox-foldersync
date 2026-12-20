@@ -8,6 +8,7 @@ struct SyncView: View {
     @State private var showRepoPicker = false
     @State private var showBranchPicker = false
     @State private var showFolderPicker = false
+    @State private var showAppFolderPicker = false
 
     var body: some View {
         NavigationStack {
@@ -30,6 +31,10 @@ struct SyncView: View {
             }
             .sheet(isPresented: $showBranchPicker) {
                 BranchPickerView()
+                    .environmentObject(app)
+            }
+            .sheet(isPresented: $showAppFolderPicker) {
+                AppFolderPickerView(onFinish: { showAppFolderPicker = false })
                     .environmentObject(app)
             }
             .fileImporter(
@@ -310,16 +315,20 @@ struct SyncView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                if app.folderURL != nil {
-                    Button("Change") {
-                        showFolderPicker = true
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppTheme.accent)
-                    .disabled(app.isSyncing)
+                if app.usesAppFolder && app.folderURL != nil {
+                    Text("App folder")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(AppTheme.accent.opacity(0.12), in: Capsule())
                 }
             }
+
+            Text("Put your files in the Folder Sync app folder in Files, then pick it here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if app.folderURL != nil {
                 HStack(alignment: .top, spacing: 10) {
@@ -340,15 +349,23 @@ struct SyncView: View {
                     }
                     Spacer(minLength: 0)
                 }
-                Text("Access is kept with a security-scoped bookmark, so this folder stays linked after the app restarts.")
+                Text(app.usesAppFolder ? "This folder is inside the Folder Sync app folder in Files. The app can always read and write it. No bookmark is needed." : "Access is kept with a security-scoped bookmark, so this folder stays linked after the app restarts.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Choose a folder on this iPhone. Folder Sync reads and writes files only in the folder you choose.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 8) {
+                Button {
+                    showAppFolderPicker = true
+                } label: {
+                    Label("Use app folder", systemImage: "folder.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(app.isSyncing)
+
                 Button {
                     showFolderPicker = true
                 } label: {
@@ -356,9 +373,16 @@ struct SyncView: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .disabled(app.isSyncing)
+
+                Text("Choose folder uses the system Files picker. If its Open button does not respond, use the app folder.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.top, 2)
 
             if let note = app.folderNotice {
                 Text(note)
