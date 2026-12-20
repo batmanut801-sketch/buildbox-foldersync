@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import WebKit
 
 /// Helpers for the SwiftUI folder importer.
 enum FolderImport {
@@ -17,6 +18,10 @@ enum AppFolder {
 
     static var documentsURL: URL? {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    }
+
+    static var importedURL: URL? {
+        documentsURL?.appendingPathComponent("Imported", isDirectory: true)
     }
 
     /// Returns a clean relative path inside Documents, or nil when the path is unsafe.
@@ -74,6 +79,54 @@ enum AppFolderError: LocalizedError {
         "The app Documents folder is not available."
     }
 }
+
+private func formatByteCount(_ bytes: Int) -> String {
+    if bytes >= 1024 * 1024 {
+        return String(format: "%.1f MB", Double(bytes) / Double(1024 * 1024))
+    }
+    if bytes >= 1024 {
+        return String(format: "%.1f KB", Double(bytes) / 1024)
+    }
+    return "\(bytes) bytes"
+}
+
+// MARK: - Browser import logs and folder selection
+
+extension AppState {
+    func browserImportStarted(rootName: String, fileCount: Int, totalBytes: Int) {
+        addLog(
+            level: .info,
+            title: "Browser import started",
+            detail: "Folder: \(rootName)\nFiles: \(fileCount)\nTotal size: \(formatByteCount(totalBytes))"
+        )
+    }
+
+    @discardableResult
+    func browserImportFinished(rootName: String, fileCount: Int, totalBytes: Int) -> Bool {
+        addLog(
+            level: .success,
+            title: "Browser import complete",
+            detail: "Folder: \(rootName)\nFiles written: \(fileCount)\nTotal size: \(formatByteCount(totalBytes))"
+        )
+        folderNotice = nil
+        return setAppFolder(relativePath: "Imported/\(rootName)")
+    }
+
+    func browserImportFailed(_ message: String) {
+        folderNotice = "Browser import failed: \(message)"
+        addLog(level: .error, title: "Browser import failed", detail: message)
+    }
+
+    func browserImportCancelled() {
+        addLog(
+            level: .info,
+            title: "Browser import cancelled",
+            detail: "The browser picker closed before the import finished."
+        )
+    }
+}
+
+// MARK: - In-app app folder browser
 
 private struct AppFolderEntry: Identifiable, Hashable {
     let name: String
@@ -211,6 +264,293 @@ private struct AppFolderListView: View {
             let message = "Could not read this folder: \(error.localizedDescription)"
             loadError = message
             app.folderPickerFailed("Could not read the app folder: \(error.localizedDescription)")
+        }
+    }
+}
+
+// MARK: - Browser folder picker (WKWebView)
+
+/// Full-screen sheet with the local FolderBrowser.html page.
+struct BrowserPickerSheet: View {
+    let onCancel: () -> Void
+    let onImported: () -> Void
+
+    @EnvironmentObject private var app: AppState
+
+    var body: some View {
+        NavigationStack {
+            BrowserWebView(app: app, onImported: onImported)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle("Pick with browser")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") {
+                            onCancel()
+                        }
+                    }
+                }
+        }
+    }
+}
+
+struct BrowserWebView: UIViewRepresentable {
+    let app: AppState
+    let onImported: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(app: app, onImported: onImported)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let controller = WKUserContentController()
+        controller.add(context.coordinator, name: "folderSync")
+
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController = controller
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
+        webView.scrollView.bounces = false
+        context.coordinator.webView = webView
+
+        if let pageURL = Bundle.main.url(forResource: "FolderBrowser", withExtension: "html") {
+            webView.loadFileURL(pageURL, allowingReadAccessTo: pageURL.deletingLastPathComponent())
+        } else {
+            context.coordinator.reportMissingPage()
+        }
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.app = app
+        context.coordinator.onImported = onImported
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "folderSync")
+        coordinator.closeOpenFiles()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+        var app: AppState
+        var onImported: () -> Void
+        weak var webView: WKWebView?
+
+        private var currentRoot: String?
+        private var targetRootURL: URL?
+        private var openHandles: [String: FileHandle] = [:]
+        private var filesReceived = 0
+        private var bytesReceived = 0
+        private var failed = false
+
+        init(app: AppState, onImported: @escaping () -> Void) {
+            self.app = app
+            self.onImported = onImported
+        }
+
+        func reportMissingPage() {
+            app.browserImportFailed("The browser page is missing from the app.")
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "folderSync",
+                  let body = message.body as? [String: Any],
+                  let type = body["type"] as? String else {
+                return
+            }
+            switch type {
+            case "start":
+                handleStart(body)
+            case "chunk":
+                handleChunk(body)
+            case "done":
+                handleDone(body)
+            case "error":
+                handlePageError(body)
+            default:
+                break
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            reportLoadError(error)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            reportLoadError(error)
+        }
+
+        func closeOpenFiles() {
+            for handle in openHandles.values {
+                try? handle.close()
+            }
+            openHandles.removeAll()
+        }
+
+        private func reportLoadError(_ error: Error) {
+            let nsError = error as NSError
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
+            app.browserImportFailed("Could not load the browser page: \(error.localizedDescription)")
+        }
+
+        private func handleStart(_ body: [String: Any]) {
+            resetImport(removePartial: false)
+            guard let root = body["root"] as? String,
+                  isValidRootName(root),
+                  let targetURL = AppFolder.importedURL?.appendingPathComponent(root, isDirectory: true) else {
+                failImport("The folder name from the browser is not valid.", notifyPage: true)
+                return
+            }
+            let fileCount = body["fileCount"] as? Int ?? 0
+            let totalBytes = body["totalBytes"] as? Int ?? 0
+
+            do {
+                let fileManager = FileManager.default
+                if fileManager.fileExists(atPath: targetURL.path) {
+                    try fileManager.removeItem(at: targetURL)
+                }
+                try fileManager.createDirectory(at: targetURL, withIntermediateDirectories: true)
+            } catch {
+                failImport("Could not prepare the import folder: \(error.localizedDescription)", notifyPage: true)
+                return
+            }
+
+            currentRoot = root
+            targetRootURL = targetURL
+            filesReceived = 0
+            bytesReceived = 0
+            failed = false
+            app.browserImportStarted(rootName: root, fileCount: fileCount, totalBytes: totalBytes)
+        }
+
+        private func handleChunk(_ body: [String: Any]) {
+            guard !failed,
+                  let root = body["root"] as? String,
+                  root == currentRoot,
+                  let targetRootURL else {
+                return
+            }
+            guard let name = body["name"] as? String,
+                  let relativePath = body["relativePath"] as? String,
+                  let base64 = body["base64"] as? String,
+                  let last = body["last"] as? Bool else {
+                failImport("The browser sent a file in the wrong format.", notifyPage: true)
+                return
+            }
+            guard let safeRelative = safeRelativePath(relativePath),
+                  let data = Data(base64Encoded: base64) else {
+                failImport("Could not read \"\(name)\" from the browser. The path or file data is not valid.", notifyPage: true)
+                return
+            }
+
+            do {
+                let handle: FileHandle
+                if let existing = openHandles[safeRelative] {
+                    handle = existing
+                } else {
+                    let destination = destinationURL(root: targetRootURL, relativePath: safeRelative)
+                    try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                        failImport("Could not create \"\(name)\" in the import folder.", notifyPage: true)
+                        return
+                    }
+                    handle = try FileHandle(forWritingTo: destination)
+                    openHandles[safeRelative] = handle
+                }
+                if !data.isEmpty {
+                    try handle.write(contentsOf: data)
+                }
+                bytesReceived += data.count
+                if last {
+                    try handle.close()
+                    openHandles.removeValue(forKey: safeRelative)
+                    filesReceived += 1
+                }
+            } catch {
+                failImport("Could not write \"\(name)\": \(error.localizedDescription)", notifyPage: true)
+            }
+        }
+
+        private func handleDone(_ body: [String: Any]) {
+            guard !failed,
+                  let root = body["root"] as? String,
+                  root == currentRoot else {
+                return
+            }
+            closeOpenFiles()
+            let files = filesReceived
+            let bytes = bytesReceived
+            currentRoot = nil
+            targetRootURL = nil
+            if app.browserImportFinished(rootName: root, fileCount: files, totalBytes: bytes) {
+                onImported()
+            }
+        }
+
+        private func handlePageError(_ body: [String: Any]) {
+            let message = body["message"] as? String ?? "The browser could not copy the folder."
+            failed = true
+            resetImport(removePartial: true)
+            app.browserImportFailed(message)
+        }
+
+        private func failImport(_ message: String, notifyPage: Bool) {
+            failed = true
+            resetImport(removePartial: true)
+            app.browserImportFailed(message)
+            if notifyPage {
+                notifyPageError(message)
+            }
+        }
+
+        private func resetImport(removePartial: Bool) {
+            closeOpenFiles()
+            if removePartial, let targetRootURL {
+                try? FileManager.default.removeItem(at: targetRootURL)
+            }
+            currentRoot = nil
+            targetRootURL = nil
+            filesReceived = 0
+            bytesReceived = 0
+        }
+
+        private func notifyPageError(_ message: String) {
+            guard let webView else { return }
+            let data = (try? JSONSerialization.data(withJSONObject: [message])) ?? Data()
+            let json = String(data: data, encoding: .utf8) ?? "[\"\"]"
+            let literal: String
+            if json.hasPrefix("["), json.hasSuffix("]") {
+                literal = String(json.dropFirst().dropLast())
+            } else {
+                literal = "\"Browser import failed.\""
+            }
+            webView.evaluateJavaScript("window.folderSyncAbort(\(literal))", completionHandler: nil)
+        }
+
+        private func isValidRootName(_ name: String) -> Bool {
+            guard !name.isEmpty, name != ".", name != ".." else { return false }
+            return !name.contains("/")
+        }
+
+        private func safeRelativePath(_ path: String) -> String? {
+            guard !path.isEmpty, !path.hasPrefix("/") else { return nil }
+            let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+            guard !parts.isEmpty else { return nil }
+            for part in parts {
+                if part.isEmpty || part == "." || part == ".." { return nil }
+            }
+            return parts.joined(separator: "/")
+        }
+
+        private func destinationURL(root: URL, relativePath: String) -> URL {
+            var url = root
+            for part in relativePath.split(separator: "/") {
+                url.appendPathComponent(String(part), isDirectory: false)
+            }
+            return url
         }
     }
 }
