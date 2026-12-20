@@ -100,7 +100,7 @@ struct SettingsView: View {
 
                 Section {
                     Text("Create a fine-grained token at github.com/settings/personal-access-tokens/new.")
-                    Text("Repository access: choose “Only select repositories” or “All repositories”.”)
+                    Text("Repository access: choose \"Only select repositories\" or \"All repositories\".")
                     Text("Permissions: Repository permissions → Contents → Read and write. GitHub adds Metadata read-only automatically.")
                     Link(destination: URL(string: "https://github.com/settings/personal-access-tokens/new")!) {
                         Label("Open GitHub token page", systemImage: "safari")
