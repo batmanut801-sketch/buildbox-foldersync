@@ -92,6 +92,7 @@ struct PushResultView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            SkippedFilesView(skipped: result.skipped)
         }
     }
 }
@@ -114,6 +115,30 @@ struct PullResultView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            SkippedFilesView(skipped: result.skipped)
+        }
+    }
+}
+
+struct SkippedFilesView: View {
+    let skipped: [SkippedFile]
+
+    var body: some View {
+        if !skipped.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Skipped files (\(skipped.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                ForEach(skipped.indices, id: \.self) { index in
+                    Text("\(skipped[index].path): \(skipped[index].reason)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 }

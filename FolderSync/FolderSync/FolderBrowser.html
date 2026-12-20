@@ -78,7 +78,7 @@
     </label>
     <p id="status" class="status">No folder chosen yet.</p>
     <p id="detail" class="detail"></p>
-    <p class="note">Limit: 500 files and 100 MB in total. Files are copied to Files &gt; On My iPhone &gt; Folder Sync &gt; Imported. If a folder with the same name was imported before, its old copy is replaced.</p>
+    <p class="note">Limit: 500 files and 100 MB in total. Files are copied to Files &gt; On My iPhone &gt; Folder Sync &gt; Imported. Files that start with a dot are copied, except .git and .DS_Store. If a folder with the same name was imported before, its old copy is replaced.</p>
   </div>
 <script>
 (function () {
@@ -136,6 +136,21 @@
     return raw.split("/").filter(function (part) { return part.length > 0; });
   }
 
+  function isIgnoredPath(parts) {
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === ".git" || parts[i] === ".DS_Store") return true;
+    }
+    return false;
+  }
+
+  function hasHiddenPart(relativePath) {
+    var parts = relativePath.split("/");
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].charAt(0) === ".") return true;
+    }
+    return false;
+  }
+
   function readFileBytes(file) {
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
@@ -161,17 +176,48 @@
       fail("This folder has no files to copy. Pick a folder that contains files.");
       return;
     }
-    if (files.length > MAX_FILES) {
-      fail("This folder has " + files.length + " files. The limit is " + MAX_FILES + " files. Nothing was copied.");
+
+    var firstParts = pathParts(files[0]);
+    if (firstParts.length < 2) {
+      fail("Could not read the folder name. Pick a folder, not a single file.");
+      return;
+    }
+    var root = firstParts[0];
+    if (root === ".git" || root === ".DS_Store") {
+      fail("The folder \"" + root + "\" is not synced. Pick another folder.");
+      return;
+    }
+    var items = [];
+    for (var j = 0; j < files.length; j++) {
+      var parts = pathParts(files[j]);
+      if (parts.length < 2 || parts[0] !== root) {
+        fail("Could not read the path for \"" + files[j].name + "\". Nothing was copied.");
+        return;
+      }
+      var relativeParts = parts.slice(1);
+      if (isIgnoredPath(relativeParts)) continue;
+      items.push({ file: files[j], relativePath: relativeParts.join("/") });
+    }
+
+    if (items.length === 0) {
+      fail("This folder has no files to copy. Only .git or .DS_Store files were listed. Nothing was copied.");
+      return;
+    }
+    if (items.length > MAX_FILES) {
+      fail("This folder has " + items.length + " files. The limit is " + MAX_FILES + " files. Nothing was copied.");
       return;
     }
 
     var totalBytes = 0;
     var tooBig = null;
-    for (var i = 0; i < files.length; i++) {
-      totalBytes += files[i].size;
-      if (files[i].size > MAX_TOTAL_BYTES && tooBig === null) {
-        tooBig = files[i];
+    var hiddenListed = false;
+    for (var i = 0; i < items.length; i++) {
+      totalBytes += items[i].file.size;
+      if (items[i].file.size > MAX_TOTAL_BYTES && tooBig === null) {
+        tooBig = items[i].file;
+      }
+      if (hasHiddenPart(items[i].relativePath)) {
+        hiddenListed = true;
       }
     }
     if (tooBig !== null) {
@@ -183,24 +229,12 @@
       return;
     }
 
-    var firstParts = pathParts(files[0]);
-    if (firstParts.length < 2) {
-      fail("Could not read the folder name. Pick a folder, not a single file.");
-      return;
-    }
-    var root = firstParts[0];
-    var items = [];
-    for (var j = 0; j < files.length; j++) {
-      var parts = pathParts(files[j]);
-      if (parts.length < 2 || parts[0] !== root) {
-        fail("Could not read the path for \"" + files[j].name + "\". Nothing was copied.");
-        return;
-      }
-      items.push({ file: files[j], relativePath: parts.slice(1).join("/") });
+    if (!hiddenListed) {
+      post({ type: "notice", message: "The browser listed no hidden files. If your folder has .gitignore or other files that start with a dot, Safari did not send them." });
     }
 
     busy = true;
-    setStatus("Checking folder...", root + " | " + formatSize(totalBytes) + " | " + files.length + " files", false);
+    setStatus("Checking folder...", root + " | " + formatSize(totalBytes) + " | " + items.length + " files", false);
     post({ type: "start", root: root, fileCount: items.length, totalBytes: totalBytes });
 
     try {
