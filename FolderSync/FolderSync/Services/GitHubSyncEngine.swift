@@ -55,11 +55,6 @@ struct GitHubSyncEngine: Sendable {
         let owner = repo.ownerLogin
         let repoName = repo.name
 
-        let access = folderURL.startAccessingSecurityScopedResource()
-        defer {
-            if access { folderURL.stopAccessingSecurityScopedResource() }
-        }
-
         await progress(SyncProgress(title: "Reading folder", detail: "Scanning local files…", fraction: 0))
         let scan = try scanLocalFiles(folderURL: folderURL, subfolder: subfolder)
         let localFiles = scan.files
@@ -274,11 +269,6 @@ struct GitHubSyncEngine: Sendable {
         let subfolder = try validateSubfolder(rawSubfolder)
         let owner = repo.ownerLogin
         let repoName = repo.name
-
-        let access = folderURL.startAccessingSecurityScopedResource()
-        defer {
-            if access { folderURL.stopAccessingSecurityScopedResource() }
-        }
 
         await progress(SyncProgress(title: "Checking branch", detail: "Reading \(branch) on GitHub…", fraction: 0.02))
         let referenceState = try await resolveReference(owner: owner, repo: repoName, branch: branch)
