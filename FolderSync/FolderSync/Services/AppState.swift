@@ -313,6 +313,19 @@ final class AppState: ObservableObject {
 
     // MARK: - Local folder
 
+    func folderPickerCancelled() {
+        addLog(
+            level: .info,
+            title: "Folder selection cancelled",
+            detail: "No folder was chosen. Tap Choose folder to try again."
+        )
+    }
+
+    func folderPickerFailed(_ message: String) {
+        folderNotice = "Could not choose the folder: \(message)"
+        addLog(level: .error, title: "Folder selection failed", detail: message)
+    }
+
     func setFolder(_ url: URL) {
         if folderAccessActive, let old = folderURL {
             old.stopAccessingSecurityScopedResource()
@@ -322,9 +335,15 @@ final class AppState: ObservableObject {
         let started = url.startAccessingSecurityScopedResource()
         folderAccessActive = started
 
+        folderURL = url
+        folderName = url.lastPathComponent.isEmpty ? "Selected folder" : url.lastPathComponent
+        folderPath = url.path
+        notice = nil
+
         do {
+            // On iOS, a default bookmark of a security-scoped URL keeps folder access.
             let bookmark = try url.bookmarkData(
-                options: .minimalBookmark,
+                options: [],
                 includingResourceValuesForKeys: nil,
                 relativeTo: nil
             )
@@ -336,11 +355,8 @@ final class AppState: ObservableObject {
             addLog(level: .error, title: "Folder access could not be saved", detail: folderNotice ?? "Unknown bookmark error.")
         }
 
-        folderURL = url
-        folderName = url.lastPathComponent.isEmpty ? "Selected folder" : url.lastPathComponent
-        folderPath = url.path
-        notice = nil
-        addLog(level: .info, title: "Folder selected", detail: "\(folderName)\n\(folderPath)")
+        let accessDetail = started ? "" : "\nSecurity-scoped access did not start; folder access may stop after the app restarts."
+        addLog(level: .info, title: "Folder selected", detail: "\(folderName)\n\(folderPath)\(accessDetail)")
     }
 
     private func restoreFolderBookmark() {
@@ -361,7 +377,7 @@ final class AppState: ObservableObject {
 
             if isStale {
                 if let fresh = try? url.bookmarkData(
-                    options: .minimalBookmark,
+                    options: [],
                     includingResourceValuesForKeys: nil,
                     relativeTo: nil
                 ) {
