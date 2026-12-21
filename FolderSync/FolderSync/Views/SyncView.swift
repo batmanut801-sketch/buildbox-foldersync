@@ -7,7 +7,6 @@ struct SyncView: View {
     @State private var showRepoPicker = false
     @State private var showBranchPicker = false
     @State private var showAppFolderPicker = false
-    @State private var showBrowserPicker = false
 
     var body: some View {
         NavigationStack {
@@ -35,18 +34,6 @@ struct SyncView: View {
             .sheet(isPresented: $showAppFolderPicker) {
                 AppFolderPickerView(onFinish: { showAppFolderPicker = false })
                     .environmentObject(app)
-            }
-            .fullScreenCover(isPresented: $showBrowserPicker) {
-                BrowserPickerSheet(
-                    onCancel: {
-                        showBrowserPicker = false
-                        app.browserImportCancelled()
-                    },
-                    onImported: {
-                        showBrowserPicker = false
-                    }
-                )
-                .environmentObject(app)
             }
         }
     }
@@ -341,27 +328,15 @@ struct SyncView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(spacing: 8) {
-                Button {
-                    showAppFolderPicker = true
-                } label: {
-                    Label("Use app folder", systemImage: "folder.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(app.isSyncing)
-
-                Button {
-                    showBrowserPicker = true
-                } label: {
-                    Label("Pick with browser", systemImage: "globe")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(app.isSyncing)
+            Button {
+                showAppFolderPicker = true
+            } label: {
+                Label("Use app folder", systemImage: "folder.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(app.isSyncing)
             .padding(.top, 2)
 
             if let note = app.folderNotice {
